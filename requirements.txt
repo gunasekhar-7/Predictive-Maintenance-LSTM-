@@ -19,6 +19,8 @@ pytest==9.1.1
 pytest-cov==7.1.0
 ruff==0.16.10
 mypy==2.4.0
+pandas-stubs
+types-PyYAML
 jupyter==1.1.1
 mlflow==3.17.1
 optuna==5.0.0
