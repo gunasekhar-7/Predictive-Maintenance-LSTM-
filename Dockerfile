@@ -6,25 +6,25 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-# System deps
+# System dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 
-# Python deps
-COPY pyproject.toml ./
-RUN pip install --upgrade pip && pip install -e ".[dev]"
-
-# App code
+# Copy configuration and project definitions
+COPY pyproject.toml README.md ./
 COPY src ./src
-COPY dashboard ./dashboard
 COPY configs ./configs
-COPY README.md ./
+COPY dashboard ./dashboard
+
+# Install production package (no dev bloat)
+RUN pip install --upgrade pip && \
+    pip install .
 
 # Expose API port
 EXPOSE 8000
 
-# Non-root user
+# Non-root user for security
 RUN useradd -m appuser && chown -R appuser:appuser /app
 USER appuser
 

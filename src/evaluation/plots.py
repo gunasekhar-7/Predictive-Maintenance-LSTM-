@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import matplotlib
 
@@ -14,14 +15,14 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-def plot_predicted_vs_actual(y_true, y_pred, output_path: str | Path, model_name: str = "model") -> None:
-    y_true = np.asarray(y_true, dtype=float)
-    y_pred = np.asarray(y_pred, dtype=float)
+def plot_predicted_vs_actual(y_true: Any, y_pred: Any, output_path: str | Path, model_name: str = "model") -> None:
+    y_t = np.asarray(y_true, dtype=float)
+    y_p = np.asarray(y_pred, dtype=float)
     fig, ax = plt.subplots(figsize=(6, 6))
-    ax.scatter(y_true, y_pred, alpha=0.6, s=20, edgecolor="k", linewidth=0.3)
+    ax.scatter(y_t, y_p, alpha=0.6, s=20, edgecolor="k", linewidth=0.3)
     lims = [
-        min(y_true.min(), y_pred.min()),
-        max(y_true.max(), y_pred.max()),
+        min(y_t.min(), y_p.min()),
+        max(y_t.max(), y_p.max()),
     ]
     ax.plot(lims, lims, "r--", label="Ideal (y=x)")
     ax.set_xlabel("Actual RUL")
@@ -36,19 +37,19 @@ def plot_predicted_vs_actual(y_true, y_pred, output_path: str | Path, model_name
 
 
 def plot_health_curve(
-    cycles,
-    y_true,
-    y_pred,
+    cycles: Any,
+    y_true: Any,
+    y_pred: Any,
     output_path: str | Path,
     engine_id: int | str,
     alert_threshold: float = 30.0,
 ) -> None:
-    cycles = np.asarray(cycles)
-    y_true = np.asarray(y_true, dtype=float)
-    y_pred = np.asarray(y_pred, dtype=float)
+    cyc = np.asarray(cycles)
+    y_t = np.asarray(y_true, dtype=float)
+    y_p = np.asarray(y_pred, dtype=float)
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.plot(cycles, y_true, label="Actual RUL", color="#1f77b4", linewidth=2)
-    ax.plot(cycles, y_pred, label="Predicted RUL", color="#ff7f0e", linewidth=2, linestyle="--")
+    ax.plot(cyc, y_t, label="Actual RUL", color="#1f77b4", linewidth=2)
+    ax.plot(cyc, y_p, label="Predicted RUL", color="#ff7f0e", linewidth=2, linestyle="--")
     ax.axhline(alert_threshold, color="#d62728", linestyle=":", label=f"Alert threshold ({alert_threshold})")
     ax.set_xlabel("Cycle")
     ax.set_ylabel("RUL")
@@ -61,10 +62,10 @@ def plot_health_curve(
     logger.info("Saved health curve for engine %s to %s", engine_id, output_path)
 
 
-def plot_error_histogram(errors, output_path: str | Path, model_name: str = "model") -> None:
-    errors = np.asarray(errors, dtype=float)
+def plot_error_histogram(errors: Any, output_path: str | Path, model_name: str = "model") -> None:
+    err = np.asarray(errors, dtype=float)
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.hist(errors, bins=40, color="#2ca02c", edgecolor="k", alpha=0.8)
+    ax.hist(err, bins=40, color="#2ca02c", edgecolor="k", alpha=0.8)
     ax.axvline(0, color="k", linestyle="--")
     ax.set_xlabel("Prediction error (Actual - Predicted)")
     ax.set_ylabel("Count")
@@ -76,7 +77,7 @@ def plot_error_histogram(errors, output_path: str | Path, model_name: str = "mod
     logger.info("Saved error histogram to %s", output_path)
 
 
-def plot_metrics_comparison(results: list[dict], output_path: str | Path) -> None:
+def plot_metrics_comparison(results: list[dict[str, Any]], output_path: str | Path) -> None:
     """Bar chart comparing RMSE/MAE across models."""
     models = [r["model"] for r in results]
     rmse_vals = [r["rmse"] for r in results]

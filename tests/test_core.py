@@ -8,15 +8,15 @@ import torch
 
 from src.config import load_config
 from src.data.loader import DataCleaner
+from src.data.sequences import RULSequenceDataset
+from src.evaluation.metrics import mae, nasa_score, r2, rmse
+from src.features.rolling import RollingFeatures
+from src.models.lstm_model import build_model
 
 EXPECTED_DATASET_NAME = "FD001"
 EXPECTED_RUL_CAP = 125
 EXPECTED_WINDOW_LENGTH = 30
 EXPECTED_SEED = 42
-from src.data.sequences import RULSequenceDataset
-from src.evaluation.metrics import mae, nasa_score, r2, rmse
-from src.features.rolling import RollingFeatures
-from src.models.lstm_model import build_model
 
 
 def test_rmse_mae_r2_known():
@@ -28,7 +28,6 @@ def test_rmse_mae_r2_known():
 
 
 def test_nasa_score_penalizes_late_more():
-    y_true = np.array([50.0, 50.0])
     # Same magnitude error: early (-10) vs late (+10)
     early_pred = np.array([40.0])   # true - pred = +10 (early)
     late_pred = np.array([60.0])    # true - pred = -10 (late)
@@ -70,18 +69,17 @@ def test_rolling_features_shape_and_no_nan():
 def test_sequence_dataset_no_lookahead():
     n_engines = 2
     n_cycles = 40
-    frames = []
-    for eng in range(1, n_engines + 1):
-        frames.append(
-            pd.DataFrame(
-                {
-                    "unit_number": eng,
-                    "time_in_cycles": np.arange(1, n_cycles + 1),
-                    "sensor_1": np.arange(n_cycles, dtype=float),
-                    "rul_capped": np.arange(n_cycles - 1, -1, -1).astype(float),
-                }
-            )
+    frames = [
+        pd.DataFrame(
+            {
+                "unit_number": eng,
+                "time_in_cycles": np.arange(1, n_cycles + 1),
+                "sensor_1": np.arange(n_cycles, dtype=float),
+                "rul_capped": np.arange(n_cycles - 1, -1, -1).astype(float),
+            }
         )
+        for eng in range(1, n_engines + 1)
+    ]
     df = pd.concat(frames, ignore_index=True)
 
     ds = RULSequenceDataset(

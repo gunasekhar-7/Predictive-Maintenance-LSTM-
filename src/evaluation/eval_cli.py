@@ -1,4 +1,4 @@
-"""CLI for evaluation: computes metrics and generates plots/report."""
+"""CLI for evaluation: computes NASA C-MAPSS benchmark metrics and generates plots/report."""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 import torch
 
 from src.config import load_config
-from src.data.sequences import RULSequenceDataset
 from src.evaluation.metrics import (
     evaluate_regression,
     per_engine_errors,
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate trained RUL models")
+    parser = argparse.ArgumentParser(description="Evaluate trained RUL models on NASA C-MAPSS benchmark")
     parser.add_argument("--config", default="configs/config.yaml", help="Path to config YAML")
     parser.add_argument("--model-dir", default="models", help="Directory with model artifacts")
     args = parser.parse_args()
@@ -40,21 +40,13 @@ def main() -> None:
     model_dir = Path(args.model_dir)
 
     test = pd.read_parquet(processed_dir / "test_processed.parquet")
-    rul_test = pd.read_parquet(processed_dir / "rul_test.parquet")
-    test = test.merge(rul_test, on="unit_number", how="left").rename(columns={"rul": "rul_capped"})
+    rul_test_df = pd.read_parquet(processed_dir / "rul_test.parquet")
+    rul_lookup = rul_test_df.set_index("unit_number")["rul"].to_dict()
+
     with open(processed_dir / "feature_columns.json", "r", encoding="utf-8") as fh:
         feature_columns = json.load(fh)
     with open(model_dir / "model_meta.json", "r", encoding="utf-8") as fh:
         meta = json.load(fh)
-
-    # Build test sequences
-    test_ds = RULSequenceDataset(
-        test,
-        feature_columns=feature_columns,
-        target_column=config.sequences.target_column,
-        window_length=config.sequences.window_length,
-        stride=config.sequences.stride,
-    )
 
     # Load model
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -62,30 +54,51 @@ def main() -> None:
     model.load_state_dict(torch.load(model_dir / "best_model.pt", map_location=device))
     model.eval()
 
-    all_preds = []
-    all_targets = []
-    all_engines = []
-    all_cycles = []
-    for i in range(len(test_ds)):
-        x, y, eng, cyc = test_ds[i]
-        with torch.no_grad():
-            pred = model(x.unsqueeze(0).to(device)).cpu().numpy().squeeze()
-        all_preds.append(pred)
-        all_targets.append(y.numpy())
-        all_engines.append(eng.numpy())
-        all_cycles.append(cyc.numpy())
+    window_length = config.sequences.window_length
+    rul_cap = config.preprocessing.rul_cap
 
-    all_preds = np.array(all_preds)
-    all_targets = np.array(all_targets)
-    all_engines = np.array(all_engines)
-    all_cycles = np.array(all_cycles)
+    # Official NASA C-MAPSS Benchmark Evaluation:
+    # Each test engine is evaluated strictly at its final recorded window against its ground-truth RUL.
+    preds_list: list[float] = []
+    targets_list: list[float] = []
+    engines_list: list[int] = []
+    cycles_list: list[int] = []
+
+    for eng_id, group in test.groupby("unit_number", sort=True):
+        group_sorted = group.sort_values("time_in_cycles")
+        n = len(group_sorted)
+        if n < window_length:
+            vals = group_sorted[feature_columns].values.astype(np.float32)
+            pad = np.zeros((window_length - n, len(feature_columns)), dtype=np.float32)
+            seq = np.vstack([pad, vals])
+        else:
+            seq = group_sorted[feature_columns].values[-window_length:].astype(np.float32)
+
+        x_tensor = torch.from_numpy(seq).unsqueeze(0).to(device)
+        with torch.no_grad():
+            pred_val = float(model(x_tensor).cpu().numpy().squeeze())
+
+        target_rul = float(rul_lookup[eng_id])
+        # If model is trained on capped RUL, evaluate against capped ground truth
+        target_rul_eval = min(target_rul, float(rul_cap))
+
+        preds_list.append(pred_val)
+        targets_list.append(target_rul_eval)
+        engines_list.append(int(cast(Any, eng_id)))
+        cycles_list.append(int(cast(Any, group_sorted["time_in_cycles"].iloc[-1])))
+
+    all_preds: np.ndarray = np.array(preds_list, dtype=np.float64)
+    all_targets: np.ndarray = np.array(targets_list, dtype=np.float64)
+    all_engines: np.ndarray = np.array(engines_list, dtype=np.int64)
+    all_cycles: np.ndarray = np.array(cycles_list, dtype=np.int64)
 
     results_dir = Path("reports")
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    # Primary metrics
+    # Primary benchmark metrics
     metrics = evaluate_regression(
-        all_targets, all_preds,
+        all_targets,
+        all_preds,
         model_name=config.model.architecture,
         alpha_early=config.evaluation.nasa_alpha_early,
         alpha_late=config.evaluation.nasa_alpha_late,
@@ -95,13 +108,40 @@ def main() -> None:
     plot_predicted_vs_actual(all_targets, all_preds, results_dir / "pred_vs_actual.png", meta["architecture"])
     plot_error_histogram(all_targets - all_preds, results_dir / "error_hist.png", meta["architecture"])
 
-    # Health curve for a few sample engines
+    # Health curves for sample engines across their entire recorded trajectory
     sample_engines = np.unique(all_engines)[:3]
     for eng in sample_engines:
-        mask = all_engines == eng
+        eng_group = test[test["unit_number"] == eng].sort_values("time_in_cycles")
+        n_eng = len(eng_group)
+        if n_eng < window_length:
+            continue
+        final_time = int(eng_group["time_in_cycles"].iloc[-1])
+        final_rul = float(rul_lookup[eng])
+
+        eng_cycles = []
+        eng_actuals = []
+        eng_preds = []
+
+        for end in range(window_length - 1, n_eng):
+            start = end - window_length + 1
+            seq = eng_group[feature_columns].values[start : end + 1].astype(np.float32)
+            cur_cycle = int(eng_group["time_in_cycles"].iloc[end])
+            actual_rul = min(final_rul + (final_time - cur_cycle), float(rul_cap))
+
+            x_tensor = torch.from_numpy(seq).unsqueeze(0).to(device)
+            with torch.no_grad():
+                pred = float(model(x_tensor).cpu().numpy().squeeze())
+
+            eng_cycles.append(cur_cycle)
+            eng_actuals.append(actual_rul)
+            eng_preds.append(pred)
+
         plot_health_curve(
-            all_cycles[mask], all_targets[mask], all_preds[mask],
-            results_dir / f"health_curve_engine_{eng}.png", engine_id=eng,
+            np.array(eng_cycles),
+            np.array(eng_actuals),
+            np.array(eng_preds),
+            results_dir / f"health_curve_engine_{eng}.png",
+            engine_id=eng,
             alert_threshold=config.deployment.rul_alert_threshold,
         )
 
@@ -115,12 +155,13 @@ def main() -> None:
         "per_engine": per_eng,
         "rul_buckets": buckets,
         "n_samples": int(len(all_targets)),
+        "final_cycles": all_cycles.tolist(),
     }
     with open(results_dir / "evaluation_report.json", "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
 
     logger.info("Evaluation report saved to %s/evaluation_report.json", results_dir)
-    logger.info("Final metrics: %s", metrics)
+    logger.info("Final C-MAPSS benchmark metrics (%d engines): %s", len(all_targets), metrics)
 
 
 if __name__ == "__main__":

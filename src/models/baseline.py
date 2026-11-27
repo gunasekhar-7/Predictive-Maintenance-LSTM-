@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Any, cast
 
 import joblib
 import numpy as np
@@ -25,16 +26,16 @@ from src.config import load_config
 logger = logging.getLogger(__name__)
 
 
-def rmse(y_true, y_pred) -> float:
+def rmse(y_true: Any, y_pred: Any) -> float:
     return float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
 
-def mae(y_true, y_pred) -> float:
+def mae(y_true: Any, y_pred: Any) -> float:
     return float(mean_absolute_error(y_true, y_pred))
 
 
-def evaluate_model(name: str, y_true, y_pred) -> dict[str, float]:
-    metrics = {
+def evaluate_model(name: str, y_true: Any, y_pred: Any) -> dict[str, Any]:
+    metrics: dict[str, Any] = {
         "model": name,
         "rmse": rmse(y_true, y_pred),
         "mae": mae(y_true, y_pred),
@@ -131,7 +132,7 @@ class BaselineTrainer:
     def predict(self, model_name: str, X: pd.DataFrame) -> np.ndarray:
         if model_name not in self.models_:
             raise ValueError(f"Model {model_name} not fitted yet.")
-        return self.models_[model_name].predict(X)
+        return cast(np.ndarray, np.asarray(self.models_[model_name].predict(X)))
 
     def feature_importance(self, model_name: str, feature_names: list[str]) -> pd.DataFrame:
         model = self.models_[model_name].named_steps["model"]
@@ -214,23 +215,16 @@ if __name__ == "__main__":
         c for c in train_feat.columns if c not in {"unit_number", "time_in_cycles", "rul", "rul_capped"}
     ]
 
-    train_last = train_feat.sort_values("time_in_cycles").groupby("unit_number").tail(1)
+    # Train baselines on all training cycles (group-aware cross validation by engine)
+    X_train = train_feat[feature_cols].fillna(0.0).reset_index(drop=True)
+    y_train = train_feat["rul_capped"].fillna(0.0).reset_index(drop=True)
+    groups = train_feat["unit_number"].reset_index(drop=True)
+
+    # Test set evaluates on final available cycle per engine (standard C-MAPSS benchmark)
     test_last = test_feat.sort_values("time_in_cycles").groupby("unit_number").tail(1)
-
-    X_train = train_last[feature_cols]
-    y_train = train_last["rul_capped"]
-    X_test = test_last[feature_cols]
-    # Map each test engine's last-cycle row to its ground-truth RUL via unit_number
-    rul_lookup = test[["unit_number", "rul"]].drop_duplicates("unit_number").set_index("unit_number")["rul"]
-    y_test = test_last["unit_number"].map(rul_lookup).reset_index(drop=True)
-
-    # Defensive: ensure no NaN in features/targets (sklearn will reject them)
-    X_train = X_train.fillna(0.0)
-    X_test = X_test.fillna(0.0)
-    y_train = y_train.fillna(0.0)
-    y_test = y_test.fillna(0.0)
-
-    groups = train_last["unit_number"].reset_index(drop=True)
+    X_test = test_last[feature_cols].fillna(0.0).reset_index(drop=True)
+    rul_lookup = rul_test.set_index("unit_number")["rul"] if "unit_number" in rul_test.columns else rul_test["rul"]
+    y_test = test_last["unit_number"].map(rul_lookup).fillna(0.0).reset_index(drop=True)
 
     train_baselines(
         X_train, y_train, groups, X_test, y_test, output_dir="models/baselines"

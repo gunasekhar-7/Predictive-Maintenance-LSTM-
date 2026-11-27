@@ -15,6 +15,8 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from src.config import Config
+
 logger = logging.getLogger(__name__)
 
 
@@ -45,9 +47,12 @@ class RULSequenceDataset(Dataset):
         self.cycle_ids: Optional[np.ndarray] = None
 
         # Test data may not carry rul_capped; join ground-truth RUL if provided.
+        # At cycle t with last cycle T and final RUL R, RUL at t is R + (T - t).
         if rul_test is not None and target_column not in df.columns:
             df = df.copy()
-            df[target_column] = df[self.group_col].map(rul_test)
+            max_cycles = df.groupby(self.group_col)[self.time_col].transform("max")
+            final_rul = df[self.group_col].map(rul_test)
+            df[target_column] = final_rul + (max_cycles - df[self.time_col])
 
         self._build(df)
 
@@ -120,7 +125,7 @@ def build_datasets(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
     feature_columns: list[str],
-    config,
+    config: Config,
     target_column: str = "rul_capped",
     rul_test: Optional[pd.Series] = None,
 ) -> tuple[RULSequenceDataset, RULSequenceDataset]:
@@ -128,7 +133,10 @@ def build_datasets(
     # Test data may not carry rul_capped; join the ground-truth RUL if provided.
     if rul_test is not None and target_column not in test_df.columns:
         test_df = test_df.copy()
-        test_df[target_column] = test_df["unit_number"].map(rul_test)
+        max_cycles = test_df.groupby("unit_number")["time_in_cycles"].transform("max")
+        final_rul = test_df["unit_number"].map(rul_test)
+        test_df[target_column] = final_rul + (max_cycles - test_df["time_in_cycles"])
+
     train_ds = RULSequenceDataset(
         train_df,
         feature_columns=feature_columns,
@@ -143,5 +151,4 @@ def build_datasets(
         window_length=config.sequences.window_length,
         stride=config.sequences.stride,
     )
-    return train_ds, test_ds
     return train_ds, test_ds

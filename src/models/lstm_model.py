@@ -153,14 +153,17 @@ class CNNLSTM(nn.Module):
             batch_first=True,
         )
 
+        self.num_directions = 2 if bidirectional else 1
+        rnn_output_size = hidden_size * self.num_directions
+
         self.attention_pool: Optional[AttentionPool]
         if attention:
-            self.attention_pool = AttentionPool(hidden_size)
+            self.attention_pool = AttentionPool(rnn_output_size)
         else:
             self.attention_pool = None
 
         self.head = nn.Sequential(
-            nn.Linear(hidden_size, hidden_size // 2),
+            nn.Linear(rnn_output_size, hidden_size // 2),
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_size // 2, 1),
@@ -194,14 +197,14 @@ class CNNLSTM(nn.Module):
 def build_model(config: Config, input_size: int) -> nn.Module:
     """Factory to instantiate the configured architecture."""
     arch = config.model.architecture.lower()
-    common: dict[str, Any] = dict(
-        input_size=input_size,
-        hidden_size=config.model.hidden_size,
-        num_layers=config.model.num_layers,
-        dropout=config.model.dropout,
-        bidirectional=config.model.bidirectional,
-        attention=config.model.attention,
-    )
+    common: dict[str, Any] = {
+        "input_size": input_size,
+        "hidden_size": config.model.hidden_size,
+        "num_layers": config.model.num_layers,
+        "dropout": config.model.dropout,
+        "bidirectional": config.model.bidirectional,
+        "attention": config.model.attention,
+    }
 
     model: nn.Module
     if arch == "lstm":

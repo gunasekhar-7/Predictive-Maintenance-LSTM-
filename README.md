@@ -68,7 +68,7 @@ python -m src.models.baseline --config configs/config.yaml
 python -m src.training.trainer --config configs/config.yaml
 
 # Phase 4: Evaluate
-python -m src.evaluation.metrics --config configs/config.yaml
+python -m src.evaluation.eval_cli --config configs/config.yaml
 
 # Phase 5: Deploy
 docker compose up

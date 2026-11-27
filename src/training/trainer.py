@@ -10,15 +10,16 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 
 import numpy as np
+import pandas as pd
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Subset
 
 from src.config import Config, load_config
-from src.data.sequences import RULSequenceDataset, build_datasets
+from src.data.sequences import RULSequenceDataset
 from src.models.lstm_model import build_model
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ class RULTrainer:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model: Optional[nn.Module] = None
         self.optimizer: Optional[torch.optim.Optimizer] = None
-        self.scheduler: Optional[torch.optim.lr_scheduler._LRScheduler] = None
+        self.scheduler: Any = None
         self.best_val_rmse: float = float("inf")
         self.best_state: Optional[dict] = None
         self.history: list[dict] = []
@@ -65,8 +66,6 @@ class RULTrainer:
             i for i, e in enumerate(engine_ids.tolist()) if e in val_engines
         ]
 
-        from torch.utils.data import Subset
-
         train_subset = Subset(train_ds, train_indices)
         val_subset = Subset(train_ds, val_indices)
 
@@ -88,21 +87,20 @@ class RULTrainer:
 
     def fit(
         self,
-        train_df,
-        test_df,
+        train_df: pd.DataFrame,
         feature_columns: list[str],
+        test_df: Optional[pd.DataFrame] = None,
         model_dir: str | Path = "models",
-        rul_test: Optional[pd.Series] = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         model_dir = Path(model_dir)
         model_dir.mkdir(parents=True, exist_ok=True)
 
-        train_ds, test_ds = build_datasets(
+        train_ds = RULSequenceDataset(
             train_df,
-            test_df,
-            feature_columns,
-            self.config,
-            rul_test=rul_test,
+            feature_columns=feature_columns,
+            target_column=self.config.sequences.target_column,
+            window_length=self.config.sequences.window_length,
+            stride=self.config.sequences.stride,
         )
         self.input_size = len(feature_columns)
 
@@ -171,11 +169,16 @@ class RULTrainer:
 
         # Export TorchScript
         self.model.eval()
-        example_input = torch.randn(1, self.config.sequences.window_length, self.input_size).to(self.device)
-        scripted = torch.jit.trace(self.model, example_input)
-        torch.jit.save(scripted, model_dir / "best_model_scripted.pt")
-
-        # Save metadata
+        if not hasattr(torch, "compile"):
+            example_input = torch.randn(1, self.config.sequences.window_length, self.input_size).to(self.device)
+            scripted = torch.jit.trace(self.model, example_input)
+            torch.jit.save(scripted, model_dir / "best_model_scripted.pt")
+        else:
+            # torch.compile already applied; still save a TorchScript proxy for compatibility
+            example_input = torch.randn(1, self.config.sequences.window_length, self.input_size).to(self.device)
+            scripted = torch.jit.trace(self.model, example_input)
+            torch.jit.save(scripted, model_dir / "best_model_scripted.pt")
+            logger.info("torch.compile applied; also saved TorchScript proxy for deployment compatibility")
         meta = {
             "architecture": self.config.model.architecture,
             "input_size": self.input_size,
@@ -241,11 +244,12 @@ class RULTrainer:
         model.eval()
         x = torch.from_numpy(sequences.astype(np.float32)).to(self.device)
         preds = model(x)
-        return preds.cpu().numpy().squeeze(-1)
+        return cast(np.ndarray, preds.cpu().numpy().squeeze(-1))
 
 
 if __name__ == "__main__":
     import argparse
+    import json
 
     import pandas as pd
 
@@ -261,17 +265,10 @@ if __name__ == "__main__":
     processed_dir = Path(config.dataset.processed_dir)
 
     train = pd.read_parquet(processed_dir / "train_processed.parquet")
-    test = pd.read_parquet(processed_dir / "test_processed.parquet")
-    rul_test = pd.read_parquet(processed_dir / "rul_test.parquet")
-    test = test.merge(rul_test, on="unit_number", how="left").rename(columns={"rul": "rul_capped"})
-
-    import json
 
     with open(processed_dir / "feature_columns.json", "r", encoding="utf-8") as fh:
         feature_columns = json.load(fh)
 
     trainer = RULTrainer(config)
-    meta = trainer.fit(
-        train, test, feature_columns, model_dir=args.model_dir
-    )
+    meta = trainer.fit(train, feature_columns, model_dir=args.model_dir)
     logger.info("Training complete. Meta: %s", meta)

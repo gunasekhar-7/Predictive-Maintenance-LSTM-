@@ -14,7 +14,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 import joblib
 import numpy as np
@@ -112,7 +112,7 @@ class DataCleaner(BaseEstimator, TransformerMixin):
         self.feature_columns_: list[str] = []
         self.sensor_columns_: list[str] = []
 
-    def fit(self, df: pd.DataFrame, y=None) -> "DataCleaner":
+    def fit(self, df: pd.DataFrame, y: Any = None) -> "DataCleaner":
         non_feature = {
             "unit_number",
             "time_in_cycles",
@@ -131,10 +131,16 @@ class DataCleaner(BaseEstimator, TransformerMixin):
         # Drop near-constant sensors
         var_list = []
         for col in sensor_df.columns:
+            col_data = sensor_df[col].values
+            # Use nanvar directly; if already numeric this is fast, if object it will raise
             try:
-                v = float(np.nanvar(sensor_df[col].values.astype(float)))
-            except Exception:
-                v = float("nan")
+                v = float(np.nanvar(col_data))
+            except (TypeError, ValueError):
+                # Fallback: try converting to float first
+                try:
+                    v = float(np.nanvar(pd.to_numeric(col_data, errors="coerce").values.astype(float)))
+                except Exception:
+                    v = float("nan")
             var_list.append((col, v))
         constant_sensors = []
         for col, v in var_list:
@@ -201,7 +207,7 @@ class Normalizer(BaseEstimator, TransformerMixin):
         self.scaler_: BaseEstimator
         self.feature_columns_: list[str] = []
 
-    def fit(self, df: pd.DataFrame, feature_columns: list[str], y=None) -> "Normalizer":
+    def fit(self, df: pd.DataFrame, feature_columns: list[str], y: Any = None) -> "Normalizer":
         self.feature_columns_ = list(feature_columns)
         if self.scaler_type == "minmax":
             self.scaler_ = MinMaxScaler()
@@ -260,21 +266,23 @@ def preprocess(
 def build_dataset_splits(
     processed: ProcessedData,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
-    """Return X_train, X_test, y_train, y_test for baselines using final-cycle rows."""
+    """Return X_train, X_test, y_train, y_test for baselines.
+    
+    X_train uses all training engine cycles to learn the full degradation trajectory.
+    X_test uses only the final available cycle per test engine, matching C-MAPSS evaluation.
+    """
     train = processed.train
     test = processed.test
     feature_cols = processed.feature_columns
 
-    # For baselines, use the last cycle of each engine as the sample
-    train_last = train.sort_values("time_in_cycles").groupby("unit_number").tail(1)
-    test_last = test.sort_values("time_in_cycles").groupby("unit_number").tail(1)
+    X_train = train[feature_cols].reset_index(drop=True)
+    y_train = train["rul_capped"].reset_index(drop=True)
 
-    X_train = train_last[feature_cols]
-    y_train = train_last["rul_capped"]
-    X_test = test_last[feature_cols]
+    test_last = test.sort_values("time_in_cycles").groupby("unit_number").tail(1)
+    X_test = test_last[feature_cols].reset_index(drop=True)
     y_test = processed.rul_test.reindex(test_last["unit_number"]).reset_index(drop=True)
 
-    return X_train.reset_index(drop=True), X_test.reset_index(drop=True), y_train.reset_index(drop=True), y_test.reset_index(drop=True)
+    return X_train, X_test, y_train, y_test
 
 
 def save_artifacts(processed: ProcessedData, output_dir: str | Path) -> None:

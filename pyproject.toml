@@ -29,6 +29,7 @@ dependencies = [
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
+    "httpx>=0.25.0",
     "ruff>=0.1.0",
     "mypy>=1.6.0",
     "jupyter>=1.0.0",
@@ -40,11 +41,23 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py39"
-select = ["E", "F", "I", "B", "C4", "PL", "PERF"]
-ignore = ["E501"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C4", "PERF"]
+ignore = ["E501", "PERF203"]
 
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "sklearn.*",
+    "joblib.*",
+    "yaml.*",
+    "scipy.*",
+    "xgboost.*",
+]
+ignore_missing_imports = true

@@ -82,14 +82,14 @@ if uploaded is not None:
         readings = numeric
 
     if model is not None and scaler is not None:
-        n = readings.shape[0]
-        if n < window_length:
-            pad = np.zeros((window_length - n, readings.shape[1]), dtype=float)
-            readings = np.vstack([pad, readings])
-        else:
-            readings = readings[-window_length:]
-
         readings_scaled = scaler.transform(readings)
+        n = readings_scaled.shape[0]
+        if n < window_length:
+            pad = np.zeros((window_length - n, readings_scaled.shape[1]), dtype=float)
+            readings_scaled = np.vstack([pad, readings_scaled])
+        else:
+            readings_scaled = readings_scaled[-window_length:]
+
         x = torch.from_numpy(readings_scaled.astype(np.float32)).unsqueeze(0)
         with torch.no_grad():
             pred = model(x).cpu().numpy().squeeze()

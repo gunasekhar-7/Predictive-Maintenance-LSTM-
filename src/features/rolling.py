@@ -8,7 +8,7 @@ with closed='both' and min_periods=1 so early cycles still produce features.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
@@ -22,14 +22,11 @@ def _slope(values: np.ndarray) -> float:
     n = len(values)
     if n < 2:
         return 0.0
-    x = np.arange(n, dtype=float)
-    x_mean = x.mean()
-    y_mean = values.mean()
-    x_var = ((x - x_mean) ** 2).sum()
-    if x_var == 0:
+    x_dev = np.arange(n, dtype=float) - (n - 1) / 2.0
+    var_x = float((x_dev**2).sum())
+    if var_x == 0.0:
         return 0.0
-    cov = ((x - x_mean) * (values - y_mean)).sum()
-    return float(cov / x_var)
+    return float(np.dot(x_dev, values) / var_x)
 
 
 class RollingFeatures(BaseEstimator, TransformerMixin):
@@ -60,17 +57,17 @@ class RollingFeatures(BaseEstimator, TransformerMixin):
         self.time_col = time_col
         self.feature_names_out_: list[str] = []
 
-    def fit(self, df: pd.DataFrame, y=None) -> "RollingFeatures":
-        self.feature_names_out_ = self._build_feature_names(df.columns)
+    def fit(self, df: pd.DataFrame, y: Any = None) -> RollingFeatures:
+        self.feature_names_out_ = self._build_feature_names(list(df.columns))
         return self
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
-        df = df.sort_values([self.group_col, self.time_col]).copy()
-        feature_cols = [c for c in df.columns if c not in {self.group_col, self.time_col, "rul", "rul_capped"}]
+        # Reset index immediately after sorting so all downstream slices match exactly
+        df_sorted = df.sort_values([self.group_col, self.time_col]).reset_index(drop=True)
+        feature_cols = [c for c in df_sorted.columns if c not in {self.group_col, self.time_col, "rul", "rul_capped"}]
 
         out_frames = []
-        for _, group in df.groupby(self.group_col, sort=False):
-            group = group.sort_values(self.time_col)
+        for _, group in df_sorted.groupby(self.group_col, sort=False):
             col_dict: dict[str, pd.Series] = {}
             for col in feature_cols:
                 series = group[col]
@@ -89,27 +86,25 @@ class RollingFeatures(BaseEstimator, TransformerMixin):
             feats = pd.DataFrame(col_dict, index=group.index)
             out_frames.append(feats)
 
-        result = pd.concat(out_frames).sort_index()
+        result = pd.concat(out_frames)
         result = result[[c for c in self.feature_names_out_ if c in result.columns]]
         # Fill NaNs introduced at cycle boundaries with 0
         result = result.fillna(0.0)
 
-        # Preserve identifying + target columns alongside rolling features (target may be absent on test)
-        id_cols = df[[c for c in (self.group_col, self.time_col, "rul_capped") if c in df.columns]].reset_index(
-            drop=True
-        )
-        return pd.concat([id_cols, result.reset_index(drop=True)], axis=1)
+        # Preserve identifying + target columns alongside rolling features
+        id_cols = df_sorted[[c for c in (self.group_col, self.time_col, "rul_capped") if c in df_sorted.columns]]
+        return pd.concat([id_cols, result], axis=1)
 
-    def _build_feature_names(self, all_columns) -> list[str]:
+    def _build_feature_names(self, all_columns: list[str]) -> list[str]:
         feature_cols = [
             c for c in all_columns if c not in {"unit_number", "time_in_cycles", "rul", "rul_capped"}
         ]
-        names = []
-        for col in feature_cols:
-            for window in self.windows:
-                for stat in self.stats:
-                    names.append(f"{col}_w{window}_{stat}")
-        return names
+        return [
+            f"{col}_w{window}_{stat}"
+            for col in feature_cols
+            for window in self.windows
+            for stat in self.stats
+        ]
 
 
 def add_running_max_cycle(df: pd.DataFrame, group_col: str = "unit_number", time_col: str = "time_in_cycles") -> pd.DataFrame:
